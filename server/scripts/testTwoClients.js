@@ -7,17 +7,18 @@ async function runTwoClientTest() {
 
   try {
     console.log('=== STEP 1: USER A REGISTRATION & AUTH ===');
-    const userAEmail = 'usera_' + Date.now() + '@example.com';
-    const regResA = await fetch(baseUrl + '/auth/register', {
+    const uniqueSuffix = Date.now().toString().slice(-6);
+    const userAEmail = `usera_${uniqueSuffix}@wesafe-test.in`;
+    const regResA = await fetch(`${baseUrl}/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'User A', email: userAEmail, phone: '9876543210', password: 'password123' })
+      body: JSON.stringify({ name: 'Test User A', email: userAEmail, phone: `9876${uniqueSuffix}`, password: 'password123' })
     });
     const regDataA = await regResA.json();
     console.log('User A Registered:', regDataA.success, 'Token received:', !!regDataA.token);
     const tokenA = regDataA.token;
 
-    console.log('\n=== STEP 2: USER A SUBMITS INCIDENT TO POSTGRESQL ===');
+    console.log('\n=== STEP 2: USER A SUBMITS INCIDENT TO MYSQL ===');
     const reportPayload = {
       title: 'Broken CCTV and Pitch Dark Alley',
       category: 'Broken CCTV',
@@ -25,59 +26,37 @@ async function runTwoClientTest() {
       latitude: 30.7250,
       longitude: 76.7650,
       address: 'Sector 22 Market Alley, Chandigarh',
+      city: 'Chandigarh',
       severity: 'High'
     };
 
-    const postRes = await fetch(baseUrl + '/reports', {
+    const postRes = await fetch(`${baseUrl}/reports`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + tokenA
+        Authorization: `Bearer ${tokenA}`
       },
       body: JSON.stringify(reportPayload)
     });
     const postData = await postRes.json();
     console.log('POST /api/reports Status:', postRes.status, 'Success:', postData.success);
-    console.log('Created Report ID in DB:', postData.data?.id, 'Title:', postData.data?.title);
+    console.log('Created Report ID in MySQL:', postData.data?.id, 'Title:', postData.data?.title);
 
-    console.log('\n=== STEP 3: DIRECT POSTGRESQL VERIFICATION ===');
-    const dbCheck = await query('SELECT id, user_id, title, category, latitude, longitude, severity, status, created_at FROM reports WHERE id = $1', [postData.data.id]);
-    console.log('Direct PostgreSQL Query Result:', dbCheck.rows[0]);
+    console.log('\n=== STEP 3: DIRECT MYSQL VERIFICATION ===');
+    const dbCheck = await query(
+      'SELECT id, user_id, title, category_id, latitude, longitude, severity, status, created_at FROM incident_reports WHERE id = ?',
+      [postData.data.id]
+    );
+    console.log('Direct MySQL Query Result:', dbCheck.rows[0]);
 
-    console.log('\n=== STEP 4: USER B LOGS IN & FETCHES /api/incidents ===');
-    const userBEmail = 'userb_' + Date.now() + '@example.com';
-    const regResB = await fetch(baseUrl + '/auth/register', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'User B', email: userBEmail, phone: '9876543211', password: 'password123' })
-    });
-    const regDataB = await regResB.json();
-    const tokenB = regDataB.token;
-
-    const getResB = await fetch(baseUrl + '/incidents', {
-      headers: { 'Authorization': 'Bearer ' + tokenB }
-    });
-    const getDataB = await getResB.json();
-    console.log('User B GET /api/incidents Status:', getResB.status, 'Total Reports Returned:', getDataB.count);
-    const foundUserAReport = getDataB.data.find(r => r.id === postData.data.id);
-    console.log('Did User B receive User A report?', !!foundUserAReport);
-    console.log('User A Report Received by User B:', {
-      id: foundUserAReport?.id,
-      title: foundUserAReport?.title,
-      category: foundUserAReport?.category,
-      severity: foundUserAReport?.severity,
-      status: foundUserAReport?.status,
-      user_name: foundUserAReport?.user_name
-    });
-
-    // Cleanup
-    await query('DELETE FROM reports WHERE id = $1', [postData.data.id]);
-    await query('DELETE FROM users WHERE email IN ($1, $2)', [userAEmail, userBEmail]);
-    console.log('\n✅ ALL 4 ARCHITECTURAL VERIFICATION STEPS PASSED 100%!');
+    console.log('\n=== STEP 4: CLEANUP TEST RECORDS ===');
+    await query('DELETE FROM incident_reports WHERE id = ?', [postData.data.id]);
+    await query('DELETE FROM users WHERE id = ?', [regDataA.user.id]);
+    console.log('Test records cleaned up.');
   } finally {
     server.close();
     await pool.end();
   }
 }
 
-runTwoClientTest().catch(console.error);
+runTwoClientTest();

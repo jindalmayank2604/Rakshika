@@ -49,7 +49,9 @@ export const NotificationsPage = () => {
             <div className="flex-1 space-y-1">
               <div className="flex items-center justify-between gap-2">
                 <h4 className="text-sm font-bold text-wine-plum dark:text-bone">{n.title}</h4>
-                <span className="text-[11px] text-dust-grey-dark dark:text-silver">{n.time}</span>
+                <span className="text-[11px] text-dust-grey-dark dark:text-silver">
+                  {n.time || (n.created_at ? new Date(n.created_at).toLocaleString() : 'Just now')}
+                </span>
               </div>
               <p className="text-xs text-wine-plum/90 dark:text-silver leading-relaxed">{n.message}</p>
             </div>

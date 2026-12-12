@@ -1,54 +1,62 @@
-import { query } from '../config/db.js';
+import { query, withTransaction } from '../config/db.js';
 import { classifyIncidentText } from '../services/geminiService.js';
 
 export const getAllReports = async (req, res, next) => {
   try {
-    const { category, severity, status, search, verifiedOnly } = req.query;
+    const { category, severity, status, search, verifiedOnly, city } = req.query;
 
     let sql = `
-      SELECT 
+      SELECT
         r.id,
         r.user_id,
+        r.category_id,
+        r.location_id,
         r.title,
-        r.category,
+        ic.category_name AS category,
         r.description,
-        r.image_url,
+        (SELECT ia.file_url FROM incident_attachments ia WHERE ia.incident_id = r.id ORDER BY ia.id ASC LIMIT 1) AS image_url,
         r.latitude,
         r.longitude,
         r.address,
+        r.city,
         r.severity,
         r.status,
         r.verification_status,
         r.ai_summary,
+        r.ai_severity_score,
         r.created_at,
         r.updated_at,
         COALESCE(u.name, 'Community Member') AS user_name
-      FROM reports r
+      FROM incident_reports r
+      JOIN incident_categories ic ON r.category_id = ic.id
       LEFT JOIN users u ON r.user_id = u.id
       WHERE 1=1
     `;
     const params = [];
-    let paramIndex = 1;
 
     if (category && category !== 'All' && category !== 'all') {
-      sql += ` AND r.category = $${paramIndex++}`;
+      sql += ' AND ic.category_name = ?';
       params.push(category);
     }
     if (severity && severity !== 'All' && severity !== 'all') {
-      sql += ` AND r.severity = $${paramIndex++}`;
+      sql += ' AND r.severity = ?';
       params.push(severity);
     }
     if (status && status !== 'All' && status !== 'all') {
-      sql += ` AND r.status = $${paramIndex++}`;
+      sql += ' AND r.status = ?';
       params.push(status);
     }
+    if (city && city !== 'All' && city !== 'all') {
+      sql += ' AND r.city = ?';
+      params.push(city);
+    }
     if (verifiedOnly === 'true') {
-      sql += ` AND (r.status = 'Verified' OR r.verification_status ILIKE '%Verified%')`;
+      sql += " AND (r.status = 'Verified' OR LOWER(r.verification_status) LIKE '%verified%')";
     }
     if (search) {
-      sql += ` AND (r.title ILIKE $${paramIndex} OR r.address ILIKE $${paramIndex} OR r.description ILIKE $${paramIndex})`;
-      params.push(`%${search}%`);
-      paramIndex++;
+      sql += ' AND (LOWER(r.title) LIKE LOWER(?) OR LOWER(r.address) LIKE LOWER(?) OR LOWER(r.description) LIKE LOWER(?) OR LOWER(r.city) LIKE LOWER(?))';
+      const pattern = `%${search}%`;
+      params.push(pattern, pattern, pattern, pattern);
     }
 
     sql += ' ORDER BY r.created_at DESC';
@@ -73,16 +81,19 @@ export const getReportById = async (req, res, next) => {
     }
 
     const result = await query(
-      `SELECT 
-        r.*, 
-        COALESCE(u.name, 'Community Member') AS user_name 
-      FROM reports r
+      `SELECT
+        r.*,
+        ic.category_name AS category,
+        (SELECT ia.file_url FROM incident_attachments ia WHERE ia.incident_id = r.id ORDER BY ia.id ASC LIMIT 1) AS image_url,
+        COALESCE(u.name, 'Community Member') AS user_name
+      FROM incident_reports r
+      JOIN incident_categories ic ON r.category_id = ic.id
       LEFT JOIN users u ON r.user_id = u.id
-      WHERE r.id = $1`,
+      WHERE r.id = ?`,
       [reportId]
     );
 
-    if (!result.rows || result.rows.length === 0) {
+    if (result.rows.length === 0) {
       return res.status(404).json({ success: false, message: 'Report not found.' });
     }
 
@@ -97,7 +108,6 @@ export const getReportById = async (req, res, next) => {
 
 export const createReport = async (req, res, next) => {
   try {
-    // User must be authenticated to submit reports
     if (!req.user || !req.user.id) {
       return res.status(401).json({
         success: false,
@@ -106,7 +116,7 @@ export const createReport = async (req, res, next) => {
     }
 
     const userId = req.user.id;
-    const { title, category, description, image_url, latitude, longitude, address, severity, ai_summary } = req.body;
+    const { title, category, description, image_url, latitude, longitude, address, city, severity, ai_summary } = req.body;
 
     if (!title || !category || !description || latitude === undefined || longitude === undefined) {
       return res.status(400).json({
@@ -135,63 +145,99 @@ export const createReport = async (req, res, next) => {
       }
     }
 
-    // Check 1km proximity consensus (reports within 1km of same category in last 14 days)
-    const proximityMatches = await query(
-      `SELECT id, user_id, latitude, longitude, category, status, severity 
-       FROM reports 
-       WHERE category = $1 
-         AND ABS(latitude - $2) <= 0.009 
-         AND ABS(longitude - $3) <= 0.009
-         AND status = 'Unresolved'
-         AND created_at >= NOW() - INTERVAL '14 days'`,
-      [category, parsedLat, parsedLng]
-    );
-
-    let initialStatus = 'Unresolved';
-    let verificationStatus = 'Publicly Live';
-    let effectiveSeverity = severity || 'Medium';
-
-    if (proximityMatches.rows && proximityMatches.rows.length > 0) {
-      effectiveSeverity = 'High';
-      summaryText = `${summaryText} • [Priority Boosted: 2+ community reports within 1km]`;
-
-      // Auto-upgrade all matching nearby active reports in PostgreSQL database to High severity
-      const matchingIds = proximityMatches.rows.map(r => r.id);
-      await query(
-        `UPDATE reports 
-         SET severity = 'High',
-             updated_at = CURRENT_TIMESTAMP 
-         WHERE id = ANY($1::int[])`,
-        [matchingIds]
+    const createdReport = await withTransaction(async (txQuery) => {
+      // Resolve category_id
+      const catRes = await txQuery(
+        'SELECT id FROM incident_categories WHERE category_name = ? LIMIT 1',
+        [category]
       );
-    }
+      const categoryId = catRes.rows.length > 0 ? catRes.rows[0].id : 9;
 
-    const result = await query(
-      `INSERT INTO reports 
-        (user_id, title, category, description, image_url, latitude, longitude, address, severity, status, verification_status, ai_summary)
-       VALUES 
-        ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-       RETURNING *`,
-      [
-        userId,
-        title.trim(),
-        category,
-        description.trim(),
-        image_url || null,
-        parsedLat,
-        parsedLng,
-        address ? address.trim() : 'Detected Location',
-        effectiveSeverity,
-        initialStatus,
-        verificationStatus,
-        summaryText
-      ]
-    );
+      // Resolve nearest safety_location within ~2km if any
+      const locRes = await txQuery(
+        `SELECT id FROM safety_locations
+         WHERE ABS(latitude - ?) <= 0.02 AND ABS(longitude - ?) <= 0.02
+         ORDER BY (ABS(latitude - ?) + ABS(longitude - ?)) ASC
+         LIMIT 1`,
+        [parsedLat, parsedLng, parsedLat, parsedLng]
+      );
+      const locationId = locRes.rows.length > 0 ? locRes.rows[0].id : null;
 
-    const createdReport = {
-      ...result.rows[0],
-      user_name: req.user.name || 'Community Member'
-    };
+      // Check 1km proximity consensus (reports within 1km of same category in last 14 days)
+      const proximityMatches = await txQuery(
+        `SELECT id
+         FROM incident_reports
+         WHERE category_id = ?
+           AND ABS(latitude - ?) <= 0.009
+           AND ABS(longitude - ?) <= 0.009
+           AND status = 'Unresolved'
+           AND created_at >= DATE_SUB(NOW(), INTERVAL 14 DAY)`,
+        [categoryId, parsedLat, parsedLng]
+      );
+
+      const initialStatus = 'Unresolved';
+      const verificationStatus = 'Publicly Live';
+      let effectiveSeverity = severity || 'Medium';
+
+      if (proximityMatches.rows.length > 0) {
+        effectiveSeverity = 'High';
+        summaryText = `${summaryText} • [Priority Boosted: 2+ community reports within 1km]`;
+
+        const matchingIds = proximityMatches.rows.map((r) => r.id);
+        await txQuery(
+          `UPDATE incident_reports
+           SET severity = 'High',
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id IN (?)`,
+          [matchingIds]
+        );
+      }
+
+      const insertRes = await txQuery(
+        `INSERT INTO incident_reports
+          (user_id, category_id, location_id, title, description, latitude, longitude, address, city, severity, status, verification_status, ai_summary, is_demo)
+         VALUES
+          (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE)`,
+        [
+          userId,
+          categoryId,
+          locationId,
+          title.trim(),
+          description.trim(),
+          parsedLat,
+          parsedLng,
+          address ? address.trim() : 'Detected Location',
+          city ? city.trim() : 'Chandigarh',
+          effectiveSeverity,
+          initialStatus,
+          verificationStatus,
+          summaryText
+        ]
+      );
+
+      const incidentId = insertRes.insertId;
+
+      if (image_url) {
+        await txQuery(
+          'INSERT INTO incident_attachments (incident_id, file_url, file_type) VALUES (?, ?, ?)',
+          [incidentId, image_url, 'image']
+        );
+      }
+
+      const fetched = await txQuery(
+        `SELECT r.*, ic.category_name AS category,
+                (SELECT ia.file_url FROM incident_attachments ia WHERE ia.incident_id = r.id ORDER BY ia.id ASC LIMIT 1) AS image_url
+         FROM incident_reports r
+         JOIN incident_categories ic ON r.category_id = ic.id
+         WHERE r.id = ?`,
+        [incidentId]
+      );
+
+      return {
+        ...fetched.rows[0],
+        user_name: req.user.name || 'Community Member'
+      };
+    });
 
     return res.status(201).json({
       success: true,
@@ -209,9 +255,8 @@ export const updateReport = async (req, res, next) => {
     const userId = req.user.id;
     const userRole = req.user.role;
 
-    // Check ownership or admin
-    const check = await query('SELECT * FROM reports WHERE id = $1', [reportId]);
-    if (!check.rows || check.rows.length === 0) {
+    const check = await query('SELECT * FROM incident_reports WHERE id = ?', [reportId]);
+    if (check.rows.length === 0) {
       return res.status(404).json({ success: false, message: 'Report not found.' });
     }
 
@@ -221,24 +266,36 @@ export const updateReport = async (req, res, next) => {
     }
 
     const { title, category, description, severity, address } = req.body;
+    let categoryId = null;
+    if (category) {
+      const catRes = await query('SELECT id FROM incident_categories WHERE category_name = ? LIMIT 1', [category]);
+      if (catRes.rows.length > 0) categoryId = catRes.rows[0].id;
+    }
 
-    const result = await query(
-      `UPDATE reports
-       SET title = COALESCE($1, title),
-           category = COALESCE($2, category),
-           description = COALESCE($3, description),
-           severity = COALESCE($4, severity),
-           address = COALESCE($5, address),
+    await query(
+      `UPDATE incident_reports
+       SET title = COALESCE(?, title),
+           category_id = COALESCE(?, category_id),
+           description = COALESCE(?, description),
+           severity = COALESCE(?, severity),
+           address = COALESCE(?, address),
            updated_at = CURRENT_TIMESTAMP
-       WHERE id = $6
-       RETURNING *`,
-      [title, category, description, severity, address, reportId]
+       WHERE id = ?`,
+      [title || null, categoryId, description || null, severity || null, address || null, reportId]
+    );
+
+    const updated = await query(
+      `SELECT r.*, ic.category_name AS category
+       FROM incident_reports r
+       JOIN incident_categories ic ON r.category_id = ic.id
+       WHERE r.id = ?`,
+      [reportId]
     );
 
     return res.status(200).json({
       success: true,
       message: 'Report updated successfully.',
-      data: result.rows[0]
+      data: updated.rows[0]
     });
   } catch (error) {
     next(error);
@@ -251,8 +308,8 @@ export const deleteReport = async (req, res, next) => {
     const userId = req.user.id;
     const userRole = req.user.role;
 
-    const check = await query('SELECT * FROM reports WHERE id = $1', [reportId]);
-    if (!check.rows || check.rows.length === 0) {
+    const check = await query('SELECT * FROM incident_reports WHERE id = ?', [reportId]);
+    if (check.rows.length === 0) {
       return res.status(404).json({ success: false, message: 'Report not found.' });
     }
 
@@ -261,7 +318,7 @@ export const deleteReport = async (req, res, next) => {
       return res.status(403).json({ success: false, message: 'Unauthorized to delete this report.' });
     }
 
-    await query('DELETE FROM reports WHERE id = $1', [reportId]);
+    await query('DELETE FROM incident_reports WHERE id = ?', [reportId]);
 
     return res.status(200).json({
       success: true,
@@ -282,13 +339,14 @@ export const checkDuplicates = async (req, res, next) => {
       return res.status(200).json({ success: true, hasPotentialDuplicate: false, duplicates: [] });
     }
 
-    // Check for reports within ~500m of identical category in last 7 days
     const result = await query(
-      `SELECT * FROM reports 
-       WHERE category = $1 
-         AND ABS(latitude - $2) < 0.005 
-         AND ABS(longitude - $3) < 0.005
-         AND created_at >= NOW() - INTERVAL '7 days'
+      `SELECT r.*, ic.category_name AS category
+       FROM incident_reports r
+       JOIN incident_categories ic ON r.category_id = ic.id
+       WHERE ic.category_name = ?
+         AND ABS(r.latitude - ?) < 0.005
+         AND ABS(r.longitude - ?) < 0.005
+         AND r.created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)
        LIMIT 5`,
       [category, lat, lng]
     );
@@ -302,4 +360,3 @@ export const checkDuplicates = async (req, res, next) => {
     next(error);
   }
 };
-

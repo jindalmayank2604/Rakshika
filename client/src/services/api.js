@@ -284,17 +284,156 @@ export const apiService = {
     };
   },
 
-  // --- NOTIFICATIONS ---
+  // --- NOTIFICATIONS (MySQL) ---
   async getNotifications() {
-    return JSON.parse(localStorage.getItem(STORAGE_KEYS.NOTIFICATIONS) || '[]');
+    try {
+      const res = await fetch(`${API_BASE}/notifications`, {
+        headers: getAuthHeaders(),
+        credentials: 'include'
+      });
+      if (res.ok) {
+        const data = await res.json();
+        return data.data || [];
+      }
+    } catch (e) {
+      console.warn('Notifications API unavailable:', e.message);
+    }
+    return [];
   },
 
-  markNotificationRead(id) {
-    const list = JSON.parse(localStorage.getItem(STORAGE_KEYS.NOTIFICATIONS) || '[]');
-    const item = list.find(n => n.id === id);
-    if (item) item.is_read = true;
-    localStorage.setItem(STORAGE_KEYS.NOTIFICATIONS, JSON.stringify(list));
-    return list;
+  async markNotificationRead(id) {
+    try {
+      await fetch(`${API_BASE}/notifications/${id}/read`, {
+        method: 'PUT',
+        headers: getAuthHeaders(),
+        credentials: 'include'
+      });
+    } catch (e) {
+      console.warn('Mark notification read note:', e.message);
+    }
+    return this.getNotifications();
+  },
+
+  // --- SOS ALERTS (MySQL Transactional) ---
+  async triggerSOS(payload) {
+    const res = await fetch(`${API_BASE}/sos`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      credentials: 'include',
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      throw new Error(data.message || 'Failed to record SOS alert.');
+    }
+    return data.data;
+  },
+
+  async getMySosAlerts() {
+    const res = await fetch(`${API_BASE}/sos`, {
+      headers: getAuthHeaders(),
+      credentials: 'include'
+    });
+    const data = await res.json();
+    return res.ok && data.success ? data.data || [] : [];
+  },
+
+  async updateSosStatus(alertId, alert_status) {
+    const res = await fetch(`${API_BASE}/sos/${alertId}/status`, {
+      method: 'PUT',
+      headers: getAuthHeaders(),
+      credentials: 'include',
+      body: JSON.stringify({ alert_status })
+    });
+    return res.json();
+  },
+
+  // --- SAFETY LOCATIONS, ROUTES, TIPS & RATINGS (MySQL) ---
+  async getSafetyLocations(filters = {}) {
+    const params = new URLSearchParams(filters).toString();
+    const res = await fetch(`${API_BASE}/safety/locations${params ? `?${params}` : ''}`, {
+      headers: getAuthHeaders(),
+      credentials: 'include'
+    });
+    const data = await res.json();
+    return res.ok && data.success ? data.data || [] : [];
+  },
+
+  async submitSafetyRating(ratingPayload) {
+    const res = await fetch(`${API_BASE}/safety/ratings`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      credentials: 'include',
+      body: JSON.stringify(ratingPayload)
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.message || 'Failed to submit rating.');
+    return data;
+  },
+
+  async getSafetyRoutes(city) {
+    const params = city ? `?city=${encodeURIComponent(city)}` : '';
+    const res = await fetch(`${API_BASE}/safety/routes${params}`, {
+      headers: getAuthHeaders(),
+      credentials: 'include'
+    });
+    const data = await res.json();
+    return res.ok && data.success ? data.data || [] : [];
+  },
+
+  async getSafetyTips() {
+    const res = await fetch(`${API_BASE}/safety/tips`, {
+      headers: getAuthHeaders(),
+      credentials: 'include'
+    });
+    const data = await res.json();
+    return res.ok && data.success ? data.data || [] : [];
+  },
+
+  // --- COMMUNITY POSTS & COMMENTS (MySQL) ---
+  async getCommunityPosts(city) {
+    const params = city ? `?city=${encodeURIComponent(city)}` : '';
+    const res = await fetch(`${API_BASE}/community/posts${params}`, {
+      headers: getAuthHeaders(),
+      credentials: 'include'
+    });
+    const data = await res.json();
+    return res.ok && data.success ? data.data || [] : [];
+  },
+
+  async createCommunityPost(postData) {
+    const res = await fetch(`${API_BASE}/community/posts`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      credentials: 'include',
+      body: JSON.stringify(postData)
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.message || 'Failed to publish post.');
+    return data.data;
+  },
+
+  async addPostComment(postId, comment_text) {
+    const res = await fetch(`${API_BASE}/community/posts/${postId}/comments`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      credentials: 'include',
+      body: JSON.stringify({ comment_text })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.message || 'Failed to add comment.');
+    return data.data;
+  },
+
+  // --- ADMIN ANALYTICS (MySQL) ---
+  async getAdminStats() {
+    const res = await fetch(`${API_BASE}/admin/stats`, {
+      headers: getAuthHeaders(),
+      credentials: 'include'
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.message || 'Failed to fetch admin stats.');
+    return data;
   }
 };
 

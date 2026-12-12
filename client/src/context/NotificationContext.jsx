@@ -16,8 +16,8 @@ export const NotificationProvider = ({ children }) => {
     setNotifications(list);
   };
 
-  const markAsRead = (id) => {
-    const updated = apiService.markNotificationRead(id);
+  const markAsRead = async (id) => {
+    const updated = await apiService.markNotificationRead(id);
     setNotifications(updated);
   };
 

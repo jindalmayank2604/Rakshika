@@ -1,10 +1,10 @@
-import { query } from '../config/db.js';
+import { query, withTransaction } from '../config/db.js';
 
 export const getContacts = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const result = await query(
-      'SELECT * FROM emergency_contacts WHERE user_id = $1 ORDER BY is_primary DESC, created_at DESC',
+      'SELECT * FROM emergency_contacts WHERE user_id = ? ORDER BY is_primary DESC, created_at DESC',
       [userId]
     );
 
@@ -26,22 +26,25 @@ export const addContact = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'Name, phone, and relationship are required.' });
     }
 
-    // If setting as primary, demote others
-    if (is_primary) {
-      await query('UPDATE emergency_contacts SET is_primary = FALSE WHERE user_id = $1', [userId]);
-    }
+    const contact = await withTransaction(async (txQuery) => {
+      if (is_primary) {
+        await txQuery('UPDATE emergency_contacts SET is_primary = FALSE WHERE user_id = ?', [userId]);
+      }
 
-    const result = await query(
-      `INSERT INTO emergency_contacts (user_id, name, phone, relationship, is_primary)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING *`,
-      [userId, name.trim(), phone.trim(), relationship.trim(), Boolean(is_primary)]
-    );
+      const insertRes = await txQuery(
+        `INSERT INTO emergency_contacts (user_id, name, phone, relationship, is_primary, is_demo)
+         VALUES (?, ?, ?, ?, ?, FALSE)`,
+        [userId, name.trim(), phone.trim(), relationship.trim(), Boolean(is_primary)]
+      );
+
+      const rowsRes = await txQuery('SELECT * FROM emergency_contacts WHERE id = ?', [insertRes.insertId]);
+      return rowsRes.rows[0];
+    });
 
     return res.status(201).json({
       success: true,
       message: 'Emergency contact added successfully.',
-      data: result.rows[0]
+      data: contact
     });
   } catch (error) {
     next(error);
@@ -54,29 +57,44 @@ export const updateContact = async (req, res, next) => {
     const userId = req.user.id;
     const { name, phone, relationship, is_primary } = req.body;
 
-    if (is_primary) {
-      await query('UPDATE emergency_contacts SET is_primary = FALSE WHERE user_id = $1', [userId]);
-    }
+    const updated = await withTransaction(async (txQuery) => {
+      if (is_primary) {
+        await txQuery('UPDATE emergency_contacts SET is_primary = FALSE WHERE user_id = ?', [userId]);
+      }
 
-    const result = await query(
-      `UPDATE emergency_contacts 
-       SET name = COALESCE($1, name),
-           phone = COALESCE($2, phone),
-           relationship = COALESCE($3, relationship),
-           is_primary = COALESCE($4, is_primary)
-       WHERE id = $5 AND user_id = $6
-       RETURNING *`,
-      [name, phone, relationship, is_primary !== undefined ? Boolean(is_primary) : null, contactId, userId]
-    );
+      const updateRes = await txQuery(
+        `UPDATE emergency_contacts
+         SET name = COALESCE(?, name),
+             phone = COALESCE(?, phone),
+             relationship = COALESCE(?, relationship),
+             is_primary = COALESCE(?, is_primary)
+         WHERE id = ? AND user_id = ?`,
+        [
+          name ? name.trim() : null,
+          phone ? phone.trim() : null,
+          relationship ? relationship.trim() : null,
+          is_primary !== undefined ? Boolean(is_primary) : null,
+          contactId,
+          userId
+        ]
+      );
 
-    if (!result.rows || result.rows.length === 0) {
+      if (updateRes.affectedRows === 0) {
+        return null;
+      }
+
+      const rowsRes = await txQuery('SELECT * FROM emergency_contacts WHERE id = ?', [contactId]);
+      return rowsRes.rows[0];
+    });
+
+    if (!updated) {
       return res.status(404).json({ success: false, message: 'Contact not found or unauthorized.' });
     }
 
     return res.status(200).json({
       success: true,
       message: 'Contact updated successfully.',
-      data: result.rows[0]
+      data: updated
     });
   } catch (error) {
     next(error);
@@ -88,9 +106,9 @@ export const deleteContact = async (req, res, next) => {
     const contactId = parseInt(req.params.id, 10);
     const userId = req.user.id;
 
-    const result = await query('DELETE FROM emergency_contacts WHERE id = $1 AND user_id = $2 RETURNING id', [contactId, userId]);
+    const result = await query('DELETE FROM emergency_contacts WHERE id = ? AND user_id = ?', [contactId, userId]);
 
-    if (!result.rows || result.rows.length === 0) {
+    if (result.affectedRows === 0) {
       return res.status(404).json({ success: false, message: 'Contact not found or unauthorized.' });
     }
 
@@ -102,4 +120,3 @@ export const deleteContact = async (req, res, next) => {
     next(error);
   }
 };
-

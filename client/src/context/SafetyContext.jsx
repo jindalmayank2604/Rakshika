@@ -6,6 +6,8 @@ const SafetyContext = createContext();
 export const SafetyProvider = ({ children }) => {
   const [reports, setReports] = useState([]);
   const [contacts, setContacts] = useState([]);
+  const [safetyLocations, setSafetyLocations] = useState([]);
+  const [safetyTips, setSafetyTips] = useState([]);
   const [sosActive, setSosActive] = useState(false);
   const [sosDetails, setSosDetails] = useState(null);
   const [currentLocation, setCurrentLocation] = useState({ lat: 28.535517, lng: 77.391029, address: 'Sector 12, Main Market Road' });
@@ -58,12 +60,16 @@ export const SafetyProvider = ({ children }) => {
       setLoadingReports(true);
     }
     try {
-      const [reportsData, contactsData] = await Promise.all([
+      const [reportsData, contactsData, locationsData, tipsData] = await Promise.all([
         apiService.getReports(),
-        apiService.getContacts()
+        apiService.getContacts(),
+        apiService.getSafetyLocations().catch(() => []),
+        apiService.getSafetyTips().catch(() => [])
       ]);
       setReports(reportsData);
       setContacts(contactsData);
+      if (locationsData.length) setSafetyLocations(locationsData);
+      if (tipsData.length) setSafetyTips(tipsData);
     } catch (e) {
       console.warn('Live community reports sync notice:', e.message);
     } finally {
@@ -74,19 +80,46 @@ export const SafetyProvider = ({ children }) => {
     }
   };
 
-  const triggerSOS = () => {
+  const triggerSOS = async (method = 'HoldButton') => {
     const alertData = {
       triggeredAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
       location: currentLocation,
-      notifiedContacts: contacts.map(c => ({ name: c.name, phone: c.phone, status: 'Alert Sent' }))
+      notifiedContacts: contacts.map(c => ({ name: c.name, phone: c.phone, status: 'Alert Sent (Mock SMS)' }))
     };
     setSosDetails(alertData);
     setSosActive(true);
+
+    try {
+      const res = await apiService.triggerSOS({
+        latitude: currentLocation.lat,
+        longitude: currentLocation.lng,
+        address: currentLocation.address,
+        trigger_method: method,
+        message: 'SOS Emergency Triggered via WeSafe'
+      });
+      if (res?.alert?.alert_id) {
+        setSosDetails(prev => ({
+          ...prev,
+          alertId: res.alert.alert_id,
+          notifiedContacts: res.notifiedContacts || prev?.notifiedContacts || []
+        }));
+      }
+    } catch (err) {
+      console.warn('SOS backend log notice (guest or offline):', err.message);
+    }
   };
 
-  const cancelSOS = () => {
+  const cancelSOS = async () => {
+    const currentAlertId = sosDetails?.alertId;
     setSosActive(false);
     setSosDetails(null);
+    if (currentAlertId) {
+      try {
+        await apiService.updateSosStatus(currentAlertId, 'Cancelled');
+      } catch (err) {
+        console.warn('Cancel SOS notice:', err.message);
+      }
+    }
   };
 
   const addReport = async (reportData) => {
@@ -153,6 +186,8 @@ export const SafetyProvider = ({ children }) => {
     <SafetyContext.Provider value={{
       reports,
       contacts,
+      safetyLocations,
+      safetyTips,
       sosActive,
       sosDetails,
       currentLocation,

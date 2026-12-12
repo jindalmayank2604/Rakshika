@@ -12,4 +12,3 @@ router.get('/stats', getAdminStats);
 router.put('/reports/:id/status', updateReportStatus);
 
 export default router;
-

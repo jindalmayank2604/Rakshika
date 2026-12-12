@@ -2,19 +2,22 @@ import React, { useState } from 'react';
 import { Lightbulb, ChevronLeft, ChevronRight, ShieldCheck } from 'lucide-react';
 import { GlassCard } from '../ui/GlassCard';
 import { SAFETY_TIPS } from '../../data/mockData';
+import { useSafety } from '../../context/SafetyContext';
 
 export const SafetyTipsCarousel = () => {
+  const { safetyTips } = useSafety();
+  const tipsList = safetyTips && safetyTips.length > 0 ? safetyTips : SAFETY_TIPS;
   const [currentIndex, setCurrentIndex] = useState(0);
 
   const nextTip = () => {
-    setCurrentIndex((prev) => (prev + 1) % SAFETY_TIPS.length);
+    setCurrentIndex((prev) => (prev + 1) % tipsList.length);
   };
 
   const prevTip = () => {
-    setCurrentIndex((prev) => (prev - 1 + SAFETY_TIPS.length) % SAFETY_TIPS.length);
+    setCurrentIndex((prev) => (prev - 1 + tipsList.length) % tipsList.length);
   };
 
-  const current = SAFETY_TIPS[currentIndex];
+  const current = tipsList[currentIndex % tipsList.length];
 
   return (
     <GlassCard className="p-5 bg-gradient-to-br from-powder-petal/50 via-linen/80 to-parchment/60 dark:from-wine-plum/60 dark:to-smoky-rose/20 border border-dust-grey/60 dark:border-smoky-rose/30 shadow-warm-sm">
@@ -37,7 +40,7 @@ export const SafetyTipsCarousel = () => {
             <ChevronLeft className="w-4 h-4" />
           </button>
           <span className="text-[10px] font-bold text-dust-grey-dark dark:text-silver px-1">
-            {currentIndex + 1}/{SAFETY_TIPS.length}
+            {(currentIndex % tipsList.length) + 1}/{tipsList.length}
           </span>
           <button
             onClick={nextTip}
