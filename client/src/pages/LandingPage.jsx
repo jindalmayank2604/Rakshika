@@ -250,7 +250,7 @@ export const LandingPage = () => {
 
       {/* 6. CALL TO ACTION BANNER */}
       <section className="py-16 px-4 sm:px-6 lg:px-8 max-w-5xl mx-auto w-full mb-16">
-        <GlassCard className="p-8 sm:p-12 text-center bg-gradient-to-r from-wine-plum via-[#5c293c] to-wine-plum text-bone shadow-warm-lg relative overflow-hidden border border-smoky-rose/40">
+        <div className="rounded-2xl backdrop-blur-md p-8 sm:p-12 text-center bg-gradient-to-r from-wine-plum via-[#5c293c] to-wine-plum text-bone shadow-warm-lg relative overflow-hidden border border-smoky-rose/40">
           <div className="relative z-10 max-w-2xl mx-auto space-y-5">
             <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-bone">
               Take Confidence with You Everywhere
@@ -260,7 +260,7 @@ export const LandingPage = () => {
             </p>
             <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
               <Link to="/signup" className="w-full sm:w-auto">
-                <Button variant="primary" size="lg" className="w-full bg-bone text-wine-plum hover:bg-linen shadow-xl font-extrabold">
+                <Button variant="primary" size="lg" className="w-full !bg-bone !text-wine-plum hover:!bg-linen shadow-xl font-extrabold">
                   Create Your Account
                 </Button>
               </Link>
@@ -271,7 +271,7 @@ export const LandingPage = () => {
               </Link>
             </div>
           </div>
-        </GlassCard>
+        </div>
       </section>
 
       <Footer />

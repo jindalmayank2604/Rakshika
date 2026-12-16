@@ -110,7 +110,7 @@ export const LoginPage = () => {
               onClick={handleGuestAccess}
               className="w-full py-2 px-3 rounded-xl border border-dust-grey/60 dark:border-smoky-rose/30 hover:bg-powder-petal/50 dark:hover:bg-wine-plum/40 text-wine-plum dark:text-bone text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
             >
-              <UserCheck className="w-3.5 h-3.5 text-accent" />
+              <UserCheck className="w-3.5 h-3.5 text-accent dark:text-almond-dark" />
               <span>Continue as Guest (Explore Map)</span>
             </button>
           </div>
