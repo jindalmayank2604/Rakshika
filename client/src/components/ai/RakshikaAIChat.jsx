@@ -1,3 +1,5 @@
+
+
 import React, { useState, useRef, useEffect } from 'react';
 import { Send, Bot, User, Sparkles, Shield, AlertCircle, Compass, ShieldCheck } from 'lucide-react';
 import { GlassCard } from '../ui/GlassCard';

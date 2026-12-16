@@ -285,10 +285,19 @@ export const computeDijkstraSafetyRoutes = async (startCoord, endCoord, incident
   const [startLng, startLat] = startCoord;
   const [endLng, endLat] = endCoord;
 
+  const fetchRoadRoute = async (waypoints) => {
+    const coordinates = waypoints.map(([lng, lat]) => `${lng},${lat}`).join(';');
+    const url = `https://router.project-osrm.org/route/v1/driving/${coordinates}?overview=full&steps=true&geometries=geojson`;
+    const response = await fetch(url);
+    if (!response.ok) return null;
+    const data = await response.json();
+    return data.routes?.[0] || null;
+  };
+
   // 1. Fetch real road geometry candidates from OSRM
   let candidateRoutes = [];
   try {
-    const url = `https://router.project-osrm.org/route/v1/driving/${startLng},${startLat};${endLng},${endLat}?overview=full&alternatives=true&steps=true&geometries=geojson`;
+    const url = `https://router.project-osrm.org/route/v1/driving/${startLng},${startLat};${endLng},${endLat}?overview=full&alternatives=3&steps=true&geometries=geojson`;
     const res = await fetch(url);
     if (res.ok) {
       const data = await res.json();
@@ -315,6 +324,42 @@ export const computeDijkstraSafetyRoutes = async (startCoord, endCoord, incident
     }];
   }
 
+  // OSRM often returns only one route for long-distance destinations. Create
+  // a second, valid road route through the nearest known safe haven so the
+  // safety option is not just the same geometry with a different label.
+  if (candidateRoutes.length === 1 && safeHavens.length > 0) {
+    const midpoint = [
+      (startLng + endLng) / 2,
+      (startLat + endLat) / 2
+    ];
+    const directDistance = candidateRoutes[0]?.distance || Infinity;
+    const waypoint = safeHavens.reduce((nearest, haven) => {
+      const candidate = [parseFloat(haven.longitude), parseFloat(haven.latitude)];
+      if (candidate.some(Number.isNaN)) return nearest;
+      const distanceFromCorridor = haversineDistance(midpoint, candidate);
+      // Do not route through a safe haven that is far away from this journey.
+      if (distanceFromCorridor > 15) return nearest;
+      if (!nearest || distanceFromCorridor < nearest.distance) {
+        return { coordinate: candidate, distance: distanceFromCorridor };
+      }
+      return nearest;
+    }, null);
+
+    if (waypoint) {
+      try {
+        const safeRoute = await fetchRoadRoute([startCoord, waypoint.coordinate, endCoord]);
+        if (
+          safeRoute?.geometry?.coordinates?.length >= 2 &&
+          (!Number.isFinite(directDistance) || safeRoute.distance <= directDistance * 1.8)
+        ) {
+          candidateRoutes.push(safeRoute);
+        }
+      } catch (error) {
+        console.warn('Safe-haven route fallback notice:', error.message);
+      }
+    }
+  }
+
   // 2. Build graph from candidate route road nodes
   const nodes = [];
   const edges = [];
@@ -335,11 +380,19 @@ export const computeDijkstraSafetyRoutes = async (startCoord, endCoord, incident
 
   // Extract edges from all candidate routes
   candidateRoutes.forEach((route) => {
-    const coords = route.geometry.coordinates;
+    // OSRM includes coordinates that are very close to, but not always exactly
+    // equal to, the requested endpoints. Keep every interior road coordinate
+    // and anchor the graph explicitly to the requested start and destination.
+    const routeCoords = route.geometry.coordinates;
+    const coords = [
+      startCoord,
+      ...routeCoords.slice(1, -1),
+      endCoord
+    ];
     let prevId = startId;
 
     for (let i = 1; i < coords.length; i++) {
-      const currId = (i === coords.length - 1) ? endId : getNodeId(coords[i]);
+      const currId = i === coords.length - 1 ? endId : getNodeId(coords[i]);
       const prevCoord = (prevId === startId) ? startCoord : nodes[prevId].coord;
       const currCoord = (currId === endId) ? endCoord : nodes[currId].coord;
 
@@ -414,8 +467,73 @@ export const computeDijkstraSafetyRoutes = async (startCoord, endCoord, incident
     return count;
   };
 
-  const safeHazardsNear = safetyDijkstraResult ? countHazardsNearRoute(safetyDijkstraResult.coordinates) : 0;
-  const standardHazardsNear = standardDijkstraResult ? countHazardsNearRoute(standardDijkstraResult.coordinates) : 0;
+  // Score complete road alternatives so each card owns its own valid geometry.
+  // The graph still supplies the segment-level safety metrics, while the map
+  // renders OSRM geometry to avoid straight-line chords between graph nodes.
+  const scoreRoadRoute = (route) => {
+    const coords = route.geometry?.coordinates || [];
+    let safetyCost = 0;
+    for (let i = 1; i < coords.length; i += 1) {
+      const segmentDistance = haversineDistance(coords[i - 1], coords[i]);
+      const safetyIndex = calculateSegmentSafetyIndex(coords[i - 1], coords[i], incidents, safeHavens);
+      safetyCost += segmentDistance * (1 + 3.5 * ((100 - safetyIndex) / 100));
+    }
+    return safetyCost;
+  };
+
+  const routeAlternatives = candidateRoutes
+    .filter(route => Array.isArray(route.geometry?.coordinates) && route.geometry.coordinates.length >= 2)
+    .map(route => ({ route, safetyCost: scoreRoadRoute(route) }));
+  const shortestRoadRoute = routeAlternatives.reduce(
+    (best, item) => (!best || item.route.distance < best.route.distance ? item : best),
+    null
+  );
+  let safestRoadRoute = routeAlternatives.reduce(
+    (best, item) => (!best || item.safetyCost < best.safetyCost ? item : best),
+    null
+  );
+  if (routeAlternatives.length > 1 && safestRoadRoute?.route === shortestRoadRoute?.route) {
+    safestRoadRoute = routeAlternatives
+      .filter(item => item.route !== shortestRoadRoute.route)
+      .reduce((best, item) => (!best || item.safetyCost < best.safetyCost ? item : best), null);
+  }
+  const normalizeGeometry = (route) => {
+    const geometry = route?.geometry?.coordinates;
+    return Array.isArray(geometry) && geometry.length >= 2
+      ? [startCoord, ...geometry.slice(1, -1), endCoord]
+      : [startCoord, endCoord];
+  };
+  const safestGeometry = normalizeGeometry(safestRoadRoute?.route);
+  const shortestGeometry = normalizeGeometry(shortestRoadRoute?.route);
+  const safeHazardsNear = countHazardsNearRoute(safestGeometry);
+  const standardHazardsNear = countHazardsNearRoute(shortestGeometry);
+  const safestDistanceKm = safestRoadRoute?.route?.distance
+    ? (safestRoadRoute.route.distance / 1000).toFixed(2)
+    : safetyDijkstraResult?.distanceKm || '1.8';
+  const shortestDistanceKm = shortestRoadRoute?.route?.distance
+    ? (shortestRoadRoute.route.distance / 1000).toFixed(2)
+    : standardDijkstraResult?.distanceKm || '1.4';
+  const safestDurationMinutes = safestRoadRoute?.route?.duration
+    ? Math.max(1, Math.round(safestRoadRoute.route.duration / 60))
+    : safetyDijkstraResult?.estimatedMinutes || 16;
+  const shortestDurationMinutes = shortestRoadRoute?.route?.duration
+    ? Math.max(1, Math.round(shortestRoadRoute.route.duration / 60))
+    : standardDijkstraResult?.estimatedMinutes || 12;
+  const routeSafetyScore = (coordinates) => {
+    let totalDistance = 0;
+    let weightedSafety = 0;
+    for (let index = 1; index < coordinates.length; index += 1) {
+      const distance = haversineDistance(coordinates[index - 1], coordinates[index]);
+      totalDistance += distance;
+      weightedSafety += distance * calculateSegmentSafetyIndex(
+        coordinates[index - 1],
+        coordinates[index],
+        incidents,
+        safeHavens
+      );
+    }
+    return totalDistance > 0 ? Math.round(weightedSafety / totalDistance) : 85;
+  };
 
   return {
     safestRoute: {
@@ -425,11 +543,11 @@ export const computeDijkstraSafetyRoutes = async (startCoord, endCoord, incident
       detail: safeHazardsNear === 0
         ? 'Actively bypasses reported unsafe areas using well-lit, verified corridors.'
         : `Diverts around ${Math.max(1, standardHazardsNear - safeHazardsNear)} reported hazards.`,
-      distance: safetyDijkstraResult ? `${safetyDijkstraResult.distanceKm} km` : '1.8 km',
-      duration: safetyDijkstraResult ? `${safetyDijkstraResult.estimatedMinutes} min` : '16 min',
-      safetyScore: safetyDijkstraResult ? safetyDijkstraResult.safetyIndex : 92,
+      distance: `${safestDistanceKm} km`,
+      duration: `${safestDurationMinutes} min`,
+      safetyScore: routeSafetyScore(safestGeometry),
       hazardsNear: safeHazardsNear,
-      coordinates: safetyDijkstraResult ? safetyDijkstraResult.coordinates : candidateRoutes[0].geometry.coordinates,
+      coordinates: safestGeometry,
       color: '#059669', // Emerald
       isRecommended: true
     },
@@ -440,11 +558,11 @@ export const computeDijkstraSafetyRoutes = async (startCoord, endCoord, incident
       detail: standardHazardsNear > 0
         ? `Fastest direct path, but intersects near ${standardHazardsNear} community-reported hazard(s).`
         : 'Shortest direct distance path.',
-      distance: standardDijkstraResult ? `${standardDijkstraResult.distanceKm} km` : '1.4 km',
-      duration: standardDijkstraResult ? `${standardDijkstraResult.estimatedMinutes} min` : '12 min',
-      safetyScore: standardDijkstraResult ? standardDijkstraResult.safetyIndex : 74,
+      distance: `${shortestDistanceKm} km`,
+      duration: `${shortestDurationMinutes} min`,
+      safetyScore: routeSafetyScore(shortestGeometry),
       hazardsNear: standardHazardsNear,
-      coordinates: standardDijkstraResult ? standardDijkstraResult.coordinates : candidateRoutes[0].geometry.coordinates,
+      coordinates: shortestGeometry,
       color: '#e11d48', // Rose/Red warning
       isRecommended: false
     }

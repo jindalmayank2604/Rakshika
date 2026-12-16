@@ -21,6 +21,7 @@ export const SafetyMap = ({
   const userMarkerRef = useRef(null);
   const searchMarkerRef = useRef(null);
   const watchIdRef = useRef(null);
+  const routeDrawVersionRef = useRef(0);
 
   const [activeFilter, setActiveFilter] = useState('all');
   const [showSafeHavens, setShowSafeHavens] = useState(true);
@@ -35,6 +36,21 @@ export const SafetyMap = ({
   const [activeRouteData, setActiveRouteData] = useState(null);
   // Turn-by-Turn Live Navigation State
   const [isNavigating, setIsNavigating] = useState(false);
+
+  const pointToSegmentDistance = (point, segmentStart, segmentEnd) => {
+    const [pointLng, pointLat] = point;
+    const [startLng, startLat] = segmentStart;
+    const [endLng, endLat] = segmentEnd;
+    const deltaLng = endLng - startLng;
+    const deltaLat = endLat - startLat;
+    const lengthSquared = deltaLng ** 2 + deltaLat ** 2;
+    const ratio = lengthSquared === 0
+      ? 0
+      : Math.max(0, Math.min(1, ((pointLng - startLng) * deltaLng + (pointLat - startLat) * deltaLat) / lengthSquared));
+    const closest = [startLng + ratio * deltaLng, startLat + ratio * deltaLat];
+    const latitudeScale = 111 * Math.cos((pointLat * Math.PI) / 180);
+    return Math.sqrt(((pointLng - closest[0]) * latitudeScale) ** 2 + ((pointLat - closest[1]) * 111) ** 2);
+  };
 
   // Sync prop changes to activeRouteData
   useEffect(() => {
@@ -189,12 +205,17 @@ export const SafetyMap = ({
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+    const drawVersion = ++routeDrawVersionRef.current;
+    let cancelled = false;
 
     const drawRoute = async () => {
+      if (cancelled || drawVersion !== routeDrawVersionRef.current) return;
       if (!activeRouteData) {
         if (map.getSource('safer-route')) {
           if (map.getLayer('safer-route-glow')) map.removeLayer('safer-route-glow');
           if (map.getLayer('safer-route-line')) map.removeLayer('safer-route-line');
+          if (map.getLayer('route-hazards')) map.removeLayer('route-hazards');
+          if (map.getSource('route-hazards')) map.removeSource('route-hazards');
           map.removeSource('safer-route');
         }
         return;
@@ -206,7 +227,7 @@ export const SafetyMap = ({
         end = activeRouteData.destinationCoords;
       }
 
-      let routeCoords = (activeRouteData.coordinates && activeRouteData.coordinates.length > 0)
+      let routeCoords = (activeRouteData.coordinates && activeRouteData.coordinates.length >= 2)
         ? activeRouteData.coordinates
         : [];
       let calculatedDist = activeRouteData.distance || null;
@@ -232,6 +253,8 @@ export const SafetyMap = ({
         }
       }
 
+      if (cancelled || drawVersion !== routeDrawVersionRef.current) return;
+
       // Fallback waypoints if all else fails
       if (!routeCoords || routeCoords.length === 0) {
         routeCoords = [
@@ -256,10 +279,28 @@ export const SafetyMap = ({
         }
       };
 
+      const routeHazards = incidents.filter((incident) => {
+        if (incident.status === 'Resolved') return false;
+        const incidentPoint = [Number(incident.longitude), Number(incident.latitude)];
+        if (incidentPoint.some(Number.isNaN)) return false;
+        return routeCoords.some((coordinate, index) => (
+          index > 0 && pointToSegmentDistance(incidentPoint, routeCoords[index - 1], coordinate) <= 0.4
+        ));
+      });
+      const hazardGeojson = {
+        type: 'FeatureCollection',
+        features: routeHazards.map((incident) => ({
+          type: 'Feature',
+          properties: { title: incident.title || 'Reported hazard', severity: incident.severity || 'Medium' },
+          geometry: { type: 'Point', coordinates: [Number(incident.longitude), Number(incident.latitude)] }
+        }))
+      };
+
       const targetColor = activeRouteData.color || (activeRouteData.id === 'dijkstra-safe' ? '#059669' : '#e11d48');
 
       if (map.getSource('safer-route')) {
         map.getSource('safer-route').setData(geojson);
+        map.getSource('route-hazards')?.setData(hazardGeojson);
         if (map.getLayer('safer-route-glow')) {
           map.setPaintProperty('safer-route-glow', 'line-color', targetColor);
         }
@@ -270,6 +311,19 @@ export const SafetyMap = ({
         map.addSource('safer-route', {
           type: 'geojson',
           data: geojson
+        });
+
+        map.addSource('route-hazards', { type: 'geojson', data: hazardGeojson });
+        map.addLayer({
+          id: 'route-hazards',
+          type: 'circle',
+          source: 'route-hazards',
+          paint: {
+            'circle-color': '#f97316',
+            'circle-radius': 8,
+            'circle-stroke-color': '#ffffff',
+            'circle-stroke-width': 2
+          }
         });
 
         // Glowing outer corridor
@@ -325,8 +379,13 @@ export const SafetyMap = ({
     if (map.isStyleLoaded()) {
       drawRoute();
     } else {
-      map.once('styledata', drawRoute);
+      map.once('load', drawRoute);
     }
+
+    return () => {
+      cancelled = true;
+      map.off('load', drawRoute);
+    };
   }, [activeRouteData]);
 
   // Update Hazard Markers & Safe Havens

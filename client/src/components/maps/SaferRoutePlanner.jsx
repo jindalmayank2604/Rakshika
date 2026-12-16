@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ArrowRight, MapPin, Route, ShieldCheck, AlertTriangle, Sparkles, Loader2, Info } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { GlassCard } from '../ui/GlassCard';
@@ -14,6 +14,7 @@ export const SaferRoutePlanner = ({ onSelectRoute }) => {
   const [isCalculating, setIsCalculating] = useState(false);
   const [routes, setRoutes] = useState([]);
   const [showFormula, setShowFormula] = useState(false);
+  const calculationVersionRef = useRef(0);
 
   // Default start location (user's live location or default community center)
   const startCoords = [
@@ -23,6 +24,7 @@ export const SaferRoutePlanner = ({ onSelectRoute }) => {
 
   // Compute routes using Modified Dijkstra algorithm
   const calculateRoutes = async (destText = destination) => {
+    const calculationVersion = ++calculationVersionRef.current;
     setIsCalculating(true);
     let destCoords = null;
 
@@ -58,6 +60,8 @@ export const SaferRoutePlanner = ({ onSelectRoute }) => {
         SAFE_HAVENS
       );
 
+      if (calculationVersion !== calculationVersionRef.current) return;
+
       const computed = [safestRoute, shortestRoute];
       setRoutes(computed);
 
@@ -76,12 +80,14 @@ export const SaferRoutePlanner = ({ onSelectRoute }) => {
     }
   };
 
-  // Recalculate routes whenever community reports or start location changes
+  // Recalculate after GPS resolves so the route starts at the displayed
+  // location rather than the initial fallback coordinates.
   useEffect(() => {
     calculateRoutes();
-  }, [reports.length]);
+  }, [reports.length, currentLocation?.lat, currentLocation?.lng]);
 
   const handleSelectRoute = (route) => {
+    calculationVersionRef.current += 1;
     setSelectedId(route.id);
     onSelectRoute?.({
       ...route,

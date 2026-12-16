@@ -120,7 +120,9 @@ cd client
 npm install
 npm run dev
 ```
-Frontend runs at **`http://localhost:5173`**.
+Create `client/.env` from `client/.env.example`. For local development, set
+`VITE_API_BASE_URL` to the backend API URL. Frontend runs at
+**`http://localhost:5173/Rakshika/`**.
 
 ---
 
